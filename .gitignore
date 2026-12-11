@@ -1,0 +1,11 @@
+# environment and secrets
+.venv/
+.env
+
+# dataset and embeddings (the script downloads/recreates these)
+data/
+*.npy
+
+# python
+__pycache__/
+*.pyc

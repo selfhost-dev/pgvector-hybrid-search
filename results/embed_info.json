@@ -1,0 +1,11 @@
+{
+  "model": "all-MiniLM-L6-v2",
+  "max_seq_length": 256,
+  "normalized": true,
+  "cpu": "13th Gen Intel(R) Core(TM) i5-13420H",
+  "device": "cpu",
+  "doc_count": 5183,
+  "query_count": 300,
+  "doc_embedding_seconds": 277.7,
+  "query_embedding_seconds": 2.6
+}

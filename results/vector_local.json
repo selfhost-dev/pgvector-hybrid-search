@@ -1,0 +1,6 @@
+{
+  "method": "exact cosine, numpy, not run in Postgres",
+  "ndcg@10": 0.6484,
+  "recall@10": 0.7883,
+  "queries": 300
+}
