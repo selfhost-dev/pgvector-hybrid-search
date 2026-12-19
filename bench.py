@@ -599,6 +599,53 @@ def explain() -> None:
             Path(f"results/explain_{m}.txt").write_text(header + plan, encoding="utf-8")
             print(header + plan + "\n")
 
+def sweep() -> None:
+    """RRF sweep: change one setting at a time from the baseline (k=60, n=40)."""
+    queries, qrels = load_test_queries()
+    configs = [(60, 40), (20, 40), (100, 40), (60, 20), (60, 100)]  # (rrf k, candidates n)
+    needed_n = sorted({n for _, n in configs})
+
+    # one fetch per candidate count, so each case uses its own hnsw.ef_search
+    cands_by_n, ef_by_n = {}, {}
+    with get_vector_conn() as conn:
+        for n in needed_n:
+            cands_by_n[n], _ = fetch_candidates(conn, queries, n)
+            ef_by_n[n] = max(40, n)
+
+    rows = []
+    print(f"\n{'k':>4s} {'n':>4s} | {'Hybrid A nDCG':>13s} {'recall':>7s} | {'Hybrid B nDCG':>13s} {'recall':>7s}")
+    for k, n in configs:
+        cands = cands_by_n[n]
+        row = {"k": k, "n": n, "hnsw_ef_search": ef_by_n[n]}
+        for name, keyword in (("hybrid_ts", "ts"), ("hybrid_bm25", "bm25")):
+            s, _ = evaluate(fuse(cands, keyword, k, n), qrels)
+            row[name] = {"ndcg@10": round(s["ndcg@10"], 4), "recall@10": round(s["recall@10"], 4)}
+        rows.append(row)
+        a, b = row["hybrid_ts"], row["hybrid_bm25"]
+        print(f"{k:4d} {n:4d} | {a['ndcg@10']:13.4f} {a['recall@10']:7.4f} | {b['ndcg@10']:13.4f} {b['recall@10']:7.4f}")
+
+    # single methods at each candidate count (scored on their top 10)
+    singles = {}
+    print(f"\nsingle methods by candidate count (top 10 scored)")
+    print(f"{'n':>4s} {'ef':>4s} | " + " ".join(f"{m:>14s}" for m in SEARCH_SQL))
+    for n in needed_n:
+        singles[n] = {}
+        for m in SEARCH_SQL:
+            run = {q: v[:10] for q, v in cands_by_n[n][m].items()}
+            s, _ = evaluate(run, qrels)
+            singles[n][m] = {"ndcg@10": round(s["ndcg@10"], 4), "recall@10": round(s["recall@10"], 4)}
+        print(f"{n:4d} {ef_by_n[n]:4d} | " + " ".join(f"{singles[n][m]['ndcg@10']:14.4f}" for m in SEARCH_SQL))
+
+    out = {
+        "date": time.strftime("%Y-%m-%d"),
+        "queries": len(queries),
+        "baseline": {"k": 60, "n": 40},
+        "configs": rows,
+        "single_methods_by_n": {str(n): v for n, v in singles.items()},
+    }
+    Path("results").mkdir(exist_ok=True)
+    Path("results/sweep.json").write_text(json.dumps(out, indent=2), encoding="utf-8")
+    print("\nsaved results/sweep.json")
 
 
 
@@ -614,6 +661,7 @@ def main() -> None:
     sub.add_parser("index", help="build the 3 indexes (timed) and record sizes")
     sub.add_parser("explain", help="EXPLAIN ANALYZE for methods 1-3")
     sub.add_parser("search", help="run all 5 methods and score them")
+    sub.add_parser("sweep", help="RRF k and candidate-count sweep")
 
     args = parser.parse_args()
     commands = {
@@ -626,6 +674,7 @@ def main() -> None:
         "index": build_indexes,
         "explain": explain,
         "search": search_all,
+        "sweep": sweep,
     }
     commands[args.command]()
 

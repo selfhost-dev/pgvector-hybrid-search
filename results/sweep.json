@@ -1,0 +1,119 @@
+{
+  "date": "2026-12-19",
+  "queries": 300,
+  "baseline": {
+    "k": 60,
+    "n": 40
+  },
+  "configs": [
+    {
+      "k": 60,
+      "n": 40,
+      "hnsw_ef_search": 40,
+      "hybrid_ts": {
+        "ndcg@10": 0.5952,
+        "recall@10": 0.7529
+      },
+      "hybrid_bm25": {
+        "ndcg@10": 0.7107,
+        "recall@10": 0.8499
+      }
+    },
+    {
+      "k": 20,
+      "n": 40,
+      "hnsw_ef_search": 40,
+      "hybrid_ts": {
+        "ndcg@10": 0.611,
+        "recall@10": 0.7629
+      },
+      "hybrid_bm25": {
+        "ndcg@10": 0.7169,
+        "recall@10": 0.8646
+      }
+    },
+    {
+      "k": 100,
+      "n": 40,
+      "hnsw_ef_search": 40,
+      "hybrid_ts": {
+        "ndcg@10": 0.595,
+        "recall@10": 0.7529
+      },
+      "hybrid_bm25": {
+        "ndcg@10": 0.7107,
+        "recall@10": 0.8499
+      }
+    },
+    {
+      "k": 60,
+      "n": 20,
+      "hnsw_ef_search": 40,
+      "hybrid_ts": {
+        "ndcg@10": 0.5988,
+        "recall@10": 0.7623
+      },
+      "hybrid_bm25": {
+        "ndcg@10": 0.7141,
+        "recall@10": 0.8556
+      }
+    },
+    {
+      "k": 60,
+      "n": 100,
+      "hnsw_ef_search": 100,
+      "hybrid_ts": {
+        "ndcg@10": 0.5883,
+        "recall@10": 0.7237
+      },
+      "hybrid_bm25": {
+        "ndcg@10": 0.7135,
+        "recall@10": 0.8486
+      }
+    }
+  ],
+  "single_methods_by_n": {
+    "20": {
+      "ts": {
+        "ndcg@10": 0.3285,
+        "recall@10": 0.5006
+      },
+      "bm25": {
+        "ndcg@10": 0.6893,
+        "recall@10": 0.8278
+      },
+      "vec": {
+        "ndcg@10": 0.6417,
+        "recall@10": 0.7817
+      }
+    },
+    "40": {
+      "ts": {
+        "ndcg@10": 0.3285,
+        "recall@10": 0.5006
+      },
+      "bm25": {
+        "ndcg@10": 0.6893,
+        "recall@10": 0.8278
+      },
+      "vec": {
+        "ndcg@10": 0.6417,
+        "recall@10": 0.7817
+      }
+    },
+    "100": {
+      "ts": {
+        "ndcg@10": 0.3285,
+        "recall@10": 0.5006
+      },
+      "bm25": {
+        "ndcg@10": 0.6893,
+        "recall@10": 0.8278
+      },
+      "vec": {
+        "ndcg@10": 0.6484,
+        "recall@10": 0.7883
+      }
+    }
+  }
+}
