@@ -647,6 +647,93 @@ def sweep() -> None:
     Path("results/sweep.json").write_text(json.dumps(out, indent=2), encoding="utf-8")
     print("\nsaved results/sweep.json")
 
+def percentiles(values: list[float]) -> dict:
+    arr = np.array(values)
+    return {
+        "p50_ms": round(float(np.percentile(arr, 50)), 2),
+        "p95_ms": round(float(np.percentile(arr, 95)), 2),
+        "samples": len(values),
+    }
+
+
+def summarize(series: list[list[float]]) -> dict:
+    """series = one list of per-query times (ms) per pass."""
+    out = percentiles([v for run in series for v in run])
+    out["per_pass"] = [percentiles(run) for run in series]
+    return out
+
+
+def explain_ms(conn, sql: str, params: dict) -> float:
+    """Server-side execution time (ms) from EXPLAIN (ANALYZE, FORMAT JSON)."""
+    rows = conn.execute("EXPLAIN (ANALYZE, FORMAT JSON) " + sql, params).fetchall()
+    plan = rows[0][0]
+    if isinstance(plan, str):
+        plan = json.loads(plan)
+    return float(plan[0]["Execution Time"])
+
+
+def latency() -> None:
+    n, k, passes = 40, 60, 3  # baseline settings: 40 candidates per side, RRF k = 60
+    queries, _ = load_test_queries()
+
+    rt = {m: [[] for _ in range(passes)] for m in METHOD_LABELS}   # round trip
+    srv = {m: [[] for _ in range(passes)] for m in METHOD_LABELS}  # server side
+
+    with get_vector_conn() as conn:
+        conn.execute(f"SET hnsw.ef_search = {max(40, n)}")
+
+        # warm-up: one untimed pass over every query and method
+        for qid, text, emb in tqdm(queries, desc="warm-up"):
+            for m, sql in SEARCH_SQL.items():
+                conn.execute(sql, search_params(m, text, emb, n)).fetchall()
+
+        # round trip: time execute + fetch from this laptop
+        for p in range(passes):
+            for qid, text, emb in tqdm(queries, desc=f"round trip, pass {p + 1}"):
+                ids, t = {}, {}
+                for m, sql in SEARCH_SQL.items():
+                    t0 = time.perf_counter()
+                    rows = conn.execute(sql, search_params(m, text, emb, n)).fetchall()
+                    t[m] = (time.perf_counter() - t0) * 1000
+                    ids[m] = [r[0] for r in rows]
+                    rt[m][p].append(t[m])
+                # hybrids: keyword search + vector search run one after the other, then fusion
+                for h, kw in (("hybrid_ts", "ts"), ("hybrid_bm25", "bm25")):
+                    t0 = time.perf_counter()
+                    rrf(ids[kw], ids["vec"], k=k, n=n)[:10]
+                    fuse_ms = (time.perf_counter() - t0) * 1000
+                    rt[h][p].append(t[kw] + t["vec"] + fuse_ms)
+
+        # server side: the database's own execution time, no network
+        for p in range(passes):
+            for qid, text, emb in tqdm(queries, desc=f"server side, pass {p + 1}"):
+                s = {}
+                for m, sql in SEARCH_SQL.items():
+                    s[m] = explain_ms(conn, sql, search_params(m, text, emb, n))
+                    srv[m][p].append(s[m])
+                srv["hybrid_ts"][p].append(s["ts"] + s["vec"])        # fusion not included
+                srv["hybrid_bm25"][p].append(s["bm25"] + s["vec"])
+
+    result = {
+        "date": time.strftime("%Y-%m-%d"),
+        "queries": len(queries),
+        "passes": passes,
+        "candidates": n,
+        "rrf_k": k,
+        "hnsw_ef_search": max(40, n),
+        "round_trip": {m: summarize(rt[m]) for m in METHOD_LABELS},
+        "server_side": {m: summarize(srv[m]) for m in METHOD_LABELS},
+    }
+    Path("results").mkdir(exist_ok=True)
+    Path("results/latency.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
+
+    print(f"\n{'method':40s} {'round trip p50/p95 (ms)':>25s} {'server p50/p95 (ms)':>22s}")
+    for m in METHOD_LABELS:
+        a, b = result["round_trip"][m], result["server_side"][m]
+        print(f"{METHOD_LABELS[m]:40s} {a['p50_ms']:>11.2f} /{a['p95_ms']:>9.2f} "
+              f"{b['p50_ms']:>11.2f} /{b['p95_ms']:>8.2f}")
+    print("\nsaved results/latency.json")
+
 
 
 def main() -> None:
@@ -662,6 +749,7 @@ def main() -> None:
     sub.add_parser("explain", help="EXPLAIN ANALYZE for methods 1-3")
     sub.add_parser("search", help="run all 5 methods and score them")
     sub.add_parser("sweep", help="RRF k and candidate-count sweep")
+    sub.add_parser("latency", help="p50/p95 latency, round trip and server side")
 
     args = parser.parse_args()
     commands = {
@@ -675,6 +763,7 @@ def main() -> None:
         "explain": explain,
         "search": search_all,
         "sweep": sweep,
+        "latency": latency,
     }
     commands[args.command]()
 
