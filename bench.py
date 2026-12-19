@@ -9,12 +9,14 @@ import json
 import math
 import os
 import platform
+import re
 import subprocess
+import sys
 import time
 import zipfile
+from collections import Counter
 from pathlib import Path
 
-import re
 import numpy as np
 import requests
 from dotenv import load_dotenv
@@ -734,6 +736,144 @@ def latency() -> None:
               f"{b['p50_ms']:>11.2f} /{b['p95_ms']:>8.2f}")
     print("\nsaved results/latency.json")
 
+def analysis(exact_ids: str | None = None) -> None:
+    """Win/loss examples (hybrid vs vector) and the exact-term comparison. Offline."""
+    sys.stdout.reconfigure(encoding="utf-8")  # titles can contain Greek letters etc.
+    target_dir = DATA_DIR / DATASET_NAME
+    res_path = Path("results/results.json")
+    if not res_path.exists():
+        raise SystemExit("results/results.json not found. Run: python bench.py search")
+    res = json.loads(res_path.read_text(encoding="utf-8"))
+    runs, per_q = res["runs"], res["per_query"]
+    qrels = load_test_qrels(target_dir / "qrels" / "test.tsv")
+
+    titles, doc_tokens = {}, {}
+    with (target_dir / "corpus.jsonl").open("r", encoding="utf-8") as f:
+        for line in f:
+            if not line.strip():
+                continue
+            row = json.loads(line)
+            titles[row["_id"]] = (row.get("title") or "").strip()
+            text = f"{row.get('title') or ''} {row.get('text') or ''}".lower()
+            doc_tokens[row["_id"]] = set(re.findall(r"[a-z0-9][a-z0-9\-]*", text))
+    df = Counter(t for toks in doc_tokens.values() for t in toks)
+
+    qtext = {}
+    with (target_dir / "queries.jsonl").open("r", encoding="utf-8") as f:
+        for line in f:
+            if line.strip():
+                row = json.loads(line)
+                if row["_id"] in qrels:
+                    qtext[row["_id"]] = row["text"]
+
+    def correct_docs(qid):
+        return [d for d, s in qrels[qid].items() if s > 0]
+
+    def ranks(method, qid):
+        run = runs[method].get(qid, [])
+        return ", ".join(str(run.index(d) + 1) if d in run else "-" for d in correct_docs(qid))
+
+    def short(d, n=80):
+        return f"{d}: {titles.get(d, '?')[:n]}"
+
+    def example(qid, lines):
+        lines.append(f"**Question {qid}:** {qtext[qid]}")
+        lines.append("Correct answer: " + "; ".join(short(d) for d in correct_docs(qid)))
+        for m, label in METHOD_LABELS.items():
+            run = runs[m].get(qid, [])
+            top3 = " | ".join(
+                ("[correct] " if d in correct_docs(qid) else "") + titles.get(d, "?")[:50]
+                for d in run[:3]
+            )
+            lines.append(
+                f"- {label}: nDCG@10 {per_q[m][qid]['ndcg']:.3f}, "
+                f"correct at rank {ranks(m, qid)} (- = not in top 10); top 3: {top3}"
+            )
+        lines.append("")
+
+    lines = [
+        f"# Analysis (run date {res['date']}, RRF k={res['rrf_k']}, {res['candidates']} candidates)",
+        "",
+        "The examples below are the largest differences in this run, not typical queries.",
+        "",
+    ]
+
+    # ---- wins and losses: each hybrid against vector ----
+    for h in ("hybrid_bm25", "hybrid_ts"):
+        diffs = sorted(
+            ((per_q[h][q]["ndcg"] - per_q["vec"][q]["ndcg"], q) for q in qrels),
+            key=lambda x: (x[0], x[1]),
+        )
+        n_win = sum(1 for d, _ in diffs if d > 0)
+        n_loss = sum(1 for d, _ in diffs if d < 0)
+        n_tie = len(diffs) - n_win - n_loss
+        lines += [
+            f"## {METHOD_LABELS[h]} vs vector",
+            f"Better on {n_win} queries, worse on {n_loss}, same nDCG@10 on {n_tie} (of {len(diffs)}).",
+            "",
+            "### 3 largest wins",
+            "",
+        ]
+        for d, q in [x for x in reversed(diffs) if x[0] > 0][:3]:
+            lines.append(f"nDCG@10 difference: +{d:.3f}")
+            example(q, lines)
+        lines += ["### 3 largest losses", ""]
+        for d, q in [x for x in diffs if x[0] < 0][:3]:
+            lines.append(f"nDCG@10 difference: {d:.3f}")
+            example(q, lines)
+
+    # ---- exact-term questions ----
+    if exact_ids is None:
+        def special(tok):  # looks like a gene, chemical or acronym
+            return bool(re.search(r"\d", tok) or re.search(r"[A-Z]", tok[1:]) or "-" in tok)
+
+        cands = []
+        for qid in qrels:
+            toks = re.findall(r"[A-Za-z0-9][A-Za-z0-9\-]+", qtext[qid])
+            rare = [(t, df.get(t.lower(), 0)) for t in toks
+                    if special(t) and 1 <= df.get(t.lower(), 0) <= 30]
+            if rare:
+                cands.append((min(c for _, c in rare), qid, rare))
+        cands.sort(key=lambda x: (x[0], x[1]))
+        print("\nCandidate exact-term questions (term, number of abstracts containing it):")
+        print("The count is a whole-word match on lowercased text, not Postgres's stemmed index.\n")
+        for _, qid, rare in cands[:40]:
+            terms = ", ".join(f"{t} ({c})" for t, c in rare)
+            print(f"{qid:>6s}  ts {per_q['ts'][qid]['ndcg']:.2f} bm25 {per_q['bm25'][qid]['ndcg']:.2f} "
+                  f"vec {per_q['vec'][qid]['ndcg']:.2f} | {terms} | {qtext[qid][:90]}")
+        print("\nPick 5 by reading them, then run:")
+        print("  python bench.py analysis --exact ID1,ID2,ID3,ID4,ID5")
+    else:
+        chosen = [x.strip() for x in exact_ids.split(",") if x.strip()]
+        for q in chosen:
+            if q not in qrels:
+                raise SystemExit(f"{q} is not one of the 300 test query ids")
+        lines += [
+            "## Exact-term questions: keyword vs vector",
+            "",
+            "| Question id | Question | ts nDCG | BM25 nDCG | vector nDCG | correct rank ts / BM25 / vector |",
+            "|---|---|---|---|---|---|",
+        ]
+        for q in chosen:
+            lines.append(
+                f"| {q} | {qtext[q][:90]} | {per_q['ts'][q]['ndcg']:.3f} | {per_q['bm25'][q]['ndcg']:.3f} "
+                f"| {per_q['vec'][q]['ndcg']:.3f} | {ranks('ts', q)} / {ranks('bm25', q)} / {ranks('vec', q)} |"
+            )
+        means = {m: sum(per_q[m][q]["ndcg"] for q in chosen) / len(chosen) for m in ("ts", "bm25", "vec")}
+        lines += [
+            "",
+            f"Mean nDCG@10 over these {len(chosen)} questions: "
+            f"ts {means['ts']:.3f}, BM25 {means['bm25']:.3f}, vector {means['vec']:.3f}",
+            "",
+        ]
+        for q in chosen:
+            example(q, lines)
+
+    Path("results").mkdir(exist_ok=True)
+    Path("results/analysis.md").write_text("\n".join(lines), encoding="utf-8")
+    if exact_ids is not None:
+        print("\n".join(lines))
+    print("saved results/analysis.md")
 
 
 def main() -> None:
@@ -750,6 +890,8 @@ def main() -> None:
     sub.add_parser("search", help="run all 5 methods and score them")
     sub.add_parser("sweep", help="RRF k and candidate-count sweep")
     sub.add_parser("latency", help="p50/p95 latency, round trip and server side")
+    p = sub.add_parser("analysis", help="win/loss examples and exact-term comparison (offline)")
+    p.add_argument("--exact", help="comma-separated query ids for the exact-term comparison")
 
     args = parser.parse_args()
     commands = {
@@ -765,7 +907,10 @@ def main() -> None:
         "sweep": sweep,
         "latency": latency,
     }
-    commands[args.command]()
+    if args.command == "analysis":
+        analysis(args.exact)
+    else:
+        commands[args.command]()
 
 
 if __name__ == "__main__":
