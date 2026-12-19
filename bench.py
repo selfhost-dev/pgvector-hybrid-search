@@ -14,6 +14,7 @@ import time
 import zipfile
 from pathlib import Path
 
+import re
 import numpy as np
 import requests
 from dotenv import load_dotenv
@@ -42,6 +43,29 @@ INDEX_SQL = {
         "CREATE INDEX docs_emb_hnsw ON docs "
         "USING hnsw (emb vector_cosine_ops) WITH (m = 16, ef_construction = 64)"
     ),
+}
+
+# One SQL per single-method search. LIMIT %(n)s is the candidate count.
+SEARCH_SQL = {
+    "ts": (
+        "WITH q AS (SELECT replace(plainto_tsquery('english', %(q)s)::text, '&', '|')::tsquery AS tq) "
+        "SELECT id FROM docs, q WHERE tsv @@ q.tq "
+        "ORDER BY ts_rank_cd(tsv, q.tq) DESC, id LIMIT %(n)s"
+    ),
+    "bm25": (
+        f"SELECT id FROM docs "
+        f"ORDER BY content <@> to_bm25query(%(q)s, '{INDEX_NAMES['bm25']}') LIMIT %(n)s"
+    ),
+    "vec": "SELECT id FROM docs ORDER BY emb <=> %(emb)s LIMIT %(n)s",
+}
+SEARCH_INDEX = {"ts": "gin", "bm25": "bm25", "vec": "hnsw"}
+
+METHOD_LABELS = {
+    "ts": "1 Keyword, built-in (ts_rank_cd)",
+    "bm25": "2 Keyword, BM25 (pg_textsearch)",
+    "vec": "3 Vector (pgvector HNSW)",
+    "hybrid_ts": "4 Hybrid A (built-in + vector, RRF)",
+    "hybrid_bm25": "5 Hybrid B (BM25 + vector, RRF)",
 }
 
 
@@ -400,6 +424,8 @@ def build_indexes() -> None:
     info = {}
     with get_conn() as conn:
         conn.autocommit = True
+        conn.execute("SET max_parallel_maintenance_workers = 0")
+        conn.execute("SET maintenance_work_mem = '64MB'")
 
         for name in INDEX_NAMES.values():
             conn.execute(f"DROP INDEX IF EXISTS {name}")
@@ -414,7 +440,7 @@ def build_indexes() -> None:
         }
         info["settings"] = {
             s: conn.execute(f"SHOW {s}").fetchone()[0]
-            for s in ("shared_buffers", "maintenance_work_mem", "max_connections")
+            for s in ("shared_buffers", "maintenance_work_mem","max_parallel_maintenance_workers", "max_connections")
         }
         info["rows"] = conn.execute("SELECT count(*) FROM docs").fetchone()[0]
         info["indexes"] = {}
@@ -449,6 +475,131 @@ def build_indexes() -> None:
     Path("results/index_info.json").write_text(json.dumps(info, indent=2), encoding="utf-8")
     print("saved results/index_info.json")
 
+def get_vector_conn():
+    from pgvector.psycopg import register_vector
+
+    conn = get_conn()
+    register_vector(conn)
+    return conn
+
+
+def check() -> None:
+    """The first-check queries from the brief. Safe to paste in the thread."""
+    with get_conn() as conn:
+        for sql in (
+            "SELECT extname, extversion FROM pg_extension ORDER BY extname",
+            "SHOW shared_buffers",
+            "SHOW max_connections",
+            "SELECT version()",
+        ):
+            print(">", sql)
+            for row in conn.execute(sql).fetchall():
+                print("  ", row)
+
+
+def load_test_queries():
+    """Returns ([(query_id, text, embedding)], qrels) for the 300 test questions."""
+    target_dir = DATA_DIR / DATASET_NAME
+    qrels = load_test_qrels(target_dir / "qrels" / "test.tsv")
+    texts = {}
+    with (target_dir / "queries.jsonl").open("r", encoding="utf-8") as f:
+        for line in f:
+            if line.strip():
+                row = json.loads(line)
+                if row["_id"] in qrels:
+                    texts[row["_id"]] = row["text"]
+    query_ids = json.loads((DATA_DIR / "query_ids.json").read_text(encoding="utf-8"))
+    emb = np.load(DATA_DIR / "query_embeddings.npy")
+    queries = [(qid, texts[qid], emb[i]) for i, qid in enumerate(query_ids)]
+    return queries, qrels
+
+
+def search_params(method: str, text: str, emb, n: int) -> dict:
+    return {"emb": emb, "n": n} if method == "vec" else {"q": text, "n": n}
+
+
+def fetch_candidates(conn, queries, n: int):
+    """Top-n doc ids per query for the 3 single methods, plus per-query ms."""
+    conn.execute(f"SET hnsw.ef_search = {max(40, n)}")
+    cands = {m: {} for m in SEARCH_SQL}
+    times = {m: [] for m in SEARCH_SQL}
+    for qid, text, emb in tqdm(queries, desc=f"searching (n={n})"):
+        for m, sql in SEARCH_SQL.items():
+            t0 = time.perf_counter()
+            rows = conn.execute(sql, search_params(m, text, emb, n)).fetchall()
+            times[m].append((time.perf_counter() - t0) * 1000)
+            cands[m][qid] = [r[0] for r in rows]
+    return cands, times
+
+
+def fuse(cands, keyword_method: str, k: int, n: int) -> dict:
+    """RRF of a keyword method and the vector method, top 10 per query."""
+    return {
+        qid: rrf(cands[keyword_method][qid], cands["vec"][qid], k=k, n=n)[:10]
+        for qid in cands["vec"]
+    }
+
+
+def search_all() -> None:
+    n, k = 40, 60  # first run: 40 candidates from each side, RRF k = 60
+    queries, qrels = load_test_queries()
+
+    with get_vector_conn() as conn:
+        ef = max(40, n)
+        cands, times = fetch_candidates(conn, queries, n)
+
+    runs = {
+        "ts": {q: v[:10] for q, v in cands["ts"].items()},
+        "bm25": {q: v[:10] for q, v in cands["bm25"].items()},
+        "vec": {q: v[:10] for q, v in cands["vec"].items()},
+        "hybrid_ts": fuse(cands, "ts", k, n),
+        "hybrid_bm25": fuse(cands, "bm25", k, n),
+    }
+
+    summaries, per_query = {}, {}
+    print(f"\n{'method':40s} {'nDCG@10':>9s} {'recall@10':>10s}")
+    for m, run in runs.items():
+        s, pq = evaluate(run, qrels)
+        summaries[m], per_query[m] = s, pq
+        print(f"{METHOD_LABELS[m]:40s} {s['ndcg@10']:9.4f} {s['recall@10']:10.4f}")
+
+    out = {
+        "date": time.strftime("%Y-%m-%d"),
+        "queries": len(queries),
+        "rrf_k": k,
+        "candidates": n,
+        "hnsw_ef_search": ef,
+        "summary": {m: {kk: round(vv, 4) if isinstance(vv, float) else vv
+                        for kk, vv in s.items()} for m, s in summaries.items()},
+        "per_query": per_query,
+        "runs": runs,
+    }
+    Path("results").mkdir(exist_ok=True)
+    Path("results/results.json").write_text(json.dumps(out), encoding="utf-8")
+    print("\nsaved results/results.json")
+
+
+def explain() -> None:
+    """EXPLAIN (ANALYZE, BUFFERS) for methods 1-3 on the first test query."""
+    queries, _ = load_test_queries()
+    qid, text, emb = queries[0]
+    Path("results").mkdir(exist_ok=True)
+
+    with get_vector_conn() as conn:
+        conn.execute("SET hnsw.ef_search = 40")
+        for m, sql in SEARCH_SQL.items():
+            rows = conn.execute(
+                "EXPLAIN (ANALYZE, BUFFERS) " + sql, search_params(m, text, emb, 40)
+            ).fetchall()
+            plan = "\n".join(r[0] for r in rows)
+            plan = re.sub(r"'\[[-+0-9eE.,]+\]'::vector", "'[...384 values omitted...]'::vector", plan)
+            index_name = INDEX_NAMES[SEARCH_INDEX[m]]
+            used = index_name in plan
+            header = f"-- {METHOD_LABELS[m]} | query {qid} | index {index_name} used: {used}\n"
+            Path(f"results/explain_{m}.txt").write_text(header + plan, encoding="utf-8")
+            print(header + plan + "\n")
+
+
 
 
 def main() -> None:
@@ -458,8 +609,11 @@ def main() -> None:
     sub.add_parser("embed", help="embed docs and test queries with all-MiniLM-L6-v2")
     sub.add_parser("selftest", help="check the metric and RRF code on known cases")
     sub.add_parser("vector-local", help="exact numpy cosine search, a dev sanity check")
+    sub.add_parser("check", help="print extension versions and server settings")
     sub.add_parser("load", help="create the schema and load docs + embeddings")
     sub.add_parser("index", help="build the 3 indexes (timed) and record sizes")
+    sub.add_parser("explain", help="EXPLAIN ANALYZE for methods 1-3")
+    sub.add_parser("search", help="run all 5 methods and score them")
 
     args = parser.parse_args()
     commands = {
@@ -467,8 +621,11 @@ def main() -> None:
         "embed": embed,
         "selftest": selftest,
         "vector-local": vector_local,
+        "check": check,
         "load": load,
         "index": build_indexes,
+        "explain": explain,
+        "search": search_all,
     }
     commands[args.command]()
 

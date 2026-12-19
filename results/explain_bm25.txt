@@ -1,0 +1,11 @@
+-- 2 Keyword, BM25 (pg_textsearch) | query 1 | index docs_content_bm25 used: True
+Limit  (cost=0.01..104.03 rows=40 width=16) (actual time=0.522..0.570 rows=40.00 loops=1)
+  Buffers: shared hit=523
+  ->  Index Scan using docs_content_bm25 on docs  (cost=0.01..13478.95 rows=5183 width=16) (actual time=0.521..0.565 rows=40.00 loops=1)
+        Order By: (content <@> 'docs_content_bm25:0-dimensional biomaterials show inductive properties.'::bm25query)
+        Index Searches: 1
+        Buffers: shared hit=523
+Planning:
+  Buffers: shared hit=40
+Planning Time: 0.242 ms
+Execution Time: 0.616 ms

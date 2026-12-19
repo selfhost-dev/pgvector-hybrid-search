@@ -1,0 +1,11 @@
+-- 3 Vector (pgvector HNSW) | query 1 | index docs_emb_hnsw used: True
+Limit  (cost=144.54..164.47 rows=40 width=16) (actual time=1.155..1.408 rows=40.00 loops=1)
+  Buffers: shared hit=763
+  ->  Index Scan using docs_emb_hnsw on docs  (cost=144.54..2727.16 rows=5183 width=16) (actual time=1.153..1.402 rows=40.00 loops=1)
+        Order By: (emb <=> '[...384 values omitted...]'::vector)
+        Index Searches: 1
+        Buffers: shared hit=763
+Planning:
+  Buffers: shared hit=7
+Planning Time: 0.115 ms
+Execution Time: 1.480 ms

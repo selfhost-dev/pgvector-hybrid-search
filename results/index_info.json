@@ -1,0 +1,40 @@
+{
+  "versions": {
+    "postgres": "PostgreSQL 18.7 (Ubuntu 18.7-1.pgdg24.04+5) on aarch64-unknown-linux-gnu, compiled by gcc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0, 64-bit",
+    "extensions": {
+      "plpgsql": "1.0",
+      "pg_stat_statements": "1.12",
+      "vector": "0.8.7",
+      "pg_textsearch": "1.4.0"
+    }
+  },
+  "settings": {
+    "shared_buffers": "128MB",
+    "maintenance_work_mem": "64MB",
+    "max_parallel_maintenance_workers": "0",
+    "max_connections": "20"
+  },
+  "rows": 5183,
+  "indexes": {
+    "gin": {
+      "name": "docs_tsv_gin",
+      "sql": "CREATE INDEX docs_tsv_gin ON docs USING gin (tsv)",
+      "build_seconds": 0.41,
+      "size_bytes": 4620288
+    },
+    "bm25": {
+      "name": "docs_content_bm25",
+      "sql": "CREATE INDEX docs_content_bm25 ON docs USING bm25 (content) WITH (text_config = 'english')",
+      "build_seconds": 1.75,
+      "size_bytes": 3833856
+    },
+    "hnsw": {
+      "name": "docs_emb_hnsw",
+      "sql": "CREATE INDEX docs_emb_hnsw ON docs USING hnsw (emb vector_cosine_ops) WITH (m = 16, ef_construction = 64)",
+      "build_seconds": 2.27,
+      "size_bytes": 10625024
+    }
+  },
+  "table_bytes": 31186944,
+  "database_bytes": 59037375
+}

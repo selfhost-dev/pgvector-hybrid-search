@@ -1,0 +1,19 @@
+-- 1 Keyword, built-in (ts_rank_cd) | query 1 | index docs_tsv_gin used: True
+Limit  (cost=1179.15..1179.25 rows=40 width=12) (actual time=26.585..26.593 rows=40.00 loops=1)
+  Buffers: shared hit=6923
+  ->  Sort  (cost=1179.15..1184.18 rows=2012 width=12) (actual time=26.583..26.587 rows=40.00 loops=1)
+        Sort Key: (ts_rank_cd(docs.tsv, '''0'' | ''dimension'' | ''biomateri'' | ''show'' | ''induct'' | ''properti'''::tsquery)) DESC, docs.id
+        Sort Method: top-N heapsort  Memory: 27kB
+        Buffers: shared hit=6923
+        ->  Bitmap Heap Scan on docs  (cost=37.33..1115.55 rows=2012 width=12) (actual time=1.027..25.941 rows=1999.00 loops=1)
+              Recheck Cond: (tsv @@ '''0'' | ''dimension'' | ''biomateri'' | ''show'' | ''induct'' | ''properti'''::tsquery)
+              Heap Blocks: exact=927
+              Buffers: shared hit=6917
+              ->  Bitmap Index Scan on docs_tsv_gin  (cost=0.00..36.83 rows=2012 width=0) (actual time=0.601..0.601 rows=1999.00 loops=1)
+                    Index Cond: (tsv @@ '''0'' | ''dimension'' | ''biomateri'' | ''show'' | ''induct'' | ''properti'''::tsquery)
+                    Index Searches: 1
+                    Buffers: shared hit=19
+Planning:
+  Buffers: shared hit=198
+Planning Time: 1.882 ms
+Execution Time: 26.664 ms
