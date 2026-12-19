@@ -6,6 +6,15 @@ This repo answers one question: does hybrid search (keyword + vector) find bette
 
 It is a small benchmark: one dataset, one script (`bench.py`), raw result files. It is not a product.
 
+```mermaid
+flowchart LR
+    BEIR["BEIR SciFact<br/>zip download"] -->|"1 download"| Bench["Your laptop<br/>bench.py + all-MiniLM-L6-v2"]
+    Bench -->|"2 load, index, query"| DB["Selfhost.dev<br/>Postgres 18, Mumbai"]
+    DB -->|"3 ranked ids"| Bench
+    Bench -->|"4 write"| Res["results/<br/>scores and timings"]
+    Res -->|"5 git push"| GH["GitHub repo<br/>code and results"]
+```
+
 ## The dataset
 
 BEIR SciFact: 5,183 scientific abstracts, 300 test questions, and `qrels/test.tsv`, which lists the correct abstract(s) for each test question (339 judgements in total). The file `queries.jsonl` also holds 809 train questions, which are ignored. Only the 300 questions listed in `qrels/test.tsv` are used.
@@ -13,6 +22,17 @@ BEIR SciFact: 5,183 scientific abstracts, 300 test questions, and `qrels/test.ts
 The dataset and the embeddings are not stored in this repo. `bench.py` downloads and creates them (`data/` and `*.npy` are git-ignored).
 
 ## The five methods
+
+```mermaid
+flowchart LR
+    Q["Question<br/>text and vector"] --> M1["1 Built-in keyword<br/>GIN, ts_rank_cd"]
+    Q --> M3["3 Vector<br/>HNSW, cosine"]
+    Q --> M2["2 BM25 keyword<br/>pg_textsearch index"]
+    M1 --> HA["4 Hybrid A: RRF<br/>methods 1 and 3"]
+    M3 --> HA
+    M3 --> HB["5 Hybrid B: RRF<br/>methods 2 and 3"]
+    M2 --> HB
+```
 
 | # | Method | How |
 |---|---|---|
@@ -183,7 +203,7 @@ python bench.py search       # score all 5 methods (RRF k=60, 40 candidates)
 python bench.py sweep        # RRF k in {20, 60, 100}, candidates in {20, 40, 100}
 python bench.py latency      # p50 / p95, round trip and server side
 python bench.py analysis     # prints candidate exact-term questions
-python bench.py analysis --exact ID1,ID2,ID3,ID4,ID5   # use real query ids from that list
+python bench.py analysis --exact ID1,ID2,ID3,ID4,ID5   # replace ID1..ID5 with real query ids
 ```
 
 Notes:
@@ -192,8 +212,9 @@ Notes:
 - `embed` downloads the model on first run. On Windows the CPU name is read through PowerShell; on other systems it falls back to `platform.processor()`, which can be vague, so note your CPU yourself.
 - `latency` runs one query at a time on a single connection. It says nothing about concurrent load. Round-trip times include your network distance to the database.
 - If you re-run `search`, re-run `analysis` afterwards, because `analysis` reads `results/results.json`.
+- Run `analysis --exact ...` last. Running plain `analysis` afterwards overwrites `analysis.md` without the exact-term table. Replace `ID1,...,ID5` with five real query ids from the candidate list the first run prints, and don't paste the placeholders as they are.
+
 
 ## Scope
 
 One dataset (SciFact) and one run per setting. A larger dataset (FiQA) was not measured.
-
