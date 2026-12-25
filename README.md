@@ -79,7 +79,8 @@ Files written to `results/`:
 | `explain_ts.txt`, `explain_bm25.txt`, `explain_vec.txt` | `explain` | `EXPLAIN (ANALYZE, BUFFERS)` plans for methods 1-3 on the first test question |
 | `results.json` | `search` | scores for all five methods, per-question scores and returned ids |
 | `sweep.json` | `sweep` | RRF k and candidate-count sweep |
-| `latency.json` | `latency` | p50 / p95 latency per method, round trip and server side |
+| `latency.json` | `latency` | p50 / p95 latency per method, round trip and server side. The script always writes this name. |
+| `latency_tls_off.json`, `latency_tls_on.json` | `latency`, renamed by hand | the same output from two separate runs, with TLS off and with TLS on. The repo keeps these two instead of `latency.json`. |
 | `analysis.md` | `analysis` | largest wins and losses of each hybrid against vector, plus an exact-term comparison |
 
 ## The SQL
@@ -145,7 +146,7 @@ Methods 4 and 5 run query 1 or 2 plus query 3, then fuse the two id lists with R
 - Vector search sets `hnsw.ef_search = max(40, n)`. The value used is recorded in `results.json`, `sweep.json` and `latency.json`.
 - Embeddings are normalized, so cosine distance matches the HNSW operator class used.
 - The model, all-MiniLM-L6-v2, truncates input at 256 tokens, so long abstracts are cut off.
-- `index` sets `max_parallel_maintenance_workers = 0` and `maintenance_work_mem = '64MB'` for its own session. On the 1 GB instance used here, the HNSW build failed with a shared-memory error without them. Both values are written to `index_info.json`.
+- `index` sets `max_parallel_maintenance_workers = 0` and `maintenance_work_mem = '64MB'` for its own session. Both values are written to `index_info.json`.
 
 ## Requirements
 
@@ -153,6 +154,7 @@ Methods 4 and 5 run query 1 or 2 plus query 3, then fuse the two id lists with R
 - Network access to the database allowed from your machine (for example, specific IP ranges including your laptop's address).
 - Python 3.12. An attempt on Python 3.10.0 failed to resolve the dependencies.
 - Enough disk and RAM to embed about 5,000 abstracts with a small sentence-transformers model on CPU.
+- Optional: TLS turned on in the database's Configuration page. If it is on, the connection string needs `?sslmode=require` (see Setup).
 
 ## Setup
 
@@ -182,7 +184,13 @@ Then edit `.env` and put your own connection string in it:
 DATABASE_URL=postgresql://USER:PASSWORD@HOST:PORT/DBNAME
 ```
 
-Add `?sslmode=require` only if TLS is turned on for your database. If TLS is off, `require` will fail. `.env` is git-ignored. Never commit it, paste it in an issue or put it in a screenshot.
+**TLS.** If TLS is turned on for your database, plaintext connections are refused, so end the URL with `?sslmode=require`:
+
+```
+DATABASE_URL=postgresql://USER:PASSWORD@HOST:PORT/DBNAME?sslmode=require
+```
+
+If TLS is off, leave `sslmode` out, because `require` will fail. `sslmode=require` encrypts the connection but does not verify the server's certificate. `.env` is git-ignored. Never commit it, paste it in an issue or put it in a screenshot.
 
 **Warning:** `python bench.py load` runs `schema.sql`, which does `DROP TABLE IF EXISTS docs`. Use a database that has no table you care about named `docs`.
 
@@ -211,6 +219,7 @@ Notes:
 - `download` fetches SciFact from https://public.ukp.informatik.tu-darmstadt.de/thakur/BEIR/datasets/scifact.zip
 - `embed` downloads the model on first run. On Windows the CPU name is read through PowerShell; on other systems it falls back to `platform.processor()`, which can be vague, so note your CPU yourself.
 - `latency` runs one query at a time on a single connection. It says nothing about concurrent load. Round-trip times include your network distance to the database.
+- `latency` always writes `results/latency.json`. To compare TLS off and on, copy that file to a new name before each re-run, because the next run overwrites it.
 - If you re-run `search`, re-run `analysis` afterwards, because `analysis` reads `results/results.json`.
 - Run `analysis --exact ...` last. Running plain `analysis` afterwards overwrites `analysis.md` without the exact-term table. Replace `ID1,...,ID5` with five real query ids from the candidate list the first run prints, and don't paste the placeholders as they are.
 
