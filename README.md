@@ -1,6 +1,6 @@
 # Hybrid search on Postgres: BM25 + pgvector, scored against a dataset with known answers
 
-Built by **Biswarup Mukherjee**.
+Built by **Biswarup Mukherjee**. Full write-up: [pgvector Hybrid Search With BM25: Postgres Code and Results](https://selfhost.dev/blog/pgvector-hybrid-search/).
 
 This repo answers one question: does hybrid search (keyword + vector) find better results than either one alone, and does BM25 beat Postgres's built-in keyword ranking? It runs the same 300 test questions through five methods on a Selfhost.dev Managed PostgreSQL database and scores each one against a file of known correct answers.
 
@@ -14,6 +14,27 @@ flowchart LR
     Bench -->|"4 write"| Res["results/<br/>scores and timings"]
     Res -->|"5 git push"| GH["GitHub repo<br/>code and results"]
 ```
+
+## Results
+
+Scores on the 300 SciFact test questions (`results/results.json`). Both run from 0 to 1, and higher is better.
+
+| Method | nDCG@10 | recall@10 |
+|---|---|---|
+| Hybrid B: BM25 + pgvector | **0.7107** | **0.8499** |
+| BM25 (`pg_textsearch`) | 0.6893 | 0.8278 |
+| Vector (`pgvector`) | 0.6417 | 0.7817 |
+| Hybrid A: built-in keyword + pgvector | 0.5952 | 0.7529 |
+| Built-in keyword (`ts_rank_cd`) | 0.3285 | 0.5006 |
+
+`bootstrap.py` resamples the 300 questions 10,000 times to show how much the nDCG@10 differences could move:
+
+| Difference in nDCG@10 | Mean | 95% range (about) |
+|---|---|---|
+| Hybrid B minus vector alone | +0.069 | +0.045 to +0.093 |
+| Hybrid B minus BM25 alone | +0.021 | -0.003 to +0.046 |
+
+The second range includes zero, so this test does not establish a clear improvement of hybrid B over BM25 alone.
 
 ## The dataset
 
@@ -61,6 +82,7 @@ Every method goes through the same function, `evaluate()` in `bench.py`.
 ```
 README.md          this file
 bench.py           the whole benchmark: one script, one subcommand per step
+bootstrap.py       95% ranges for the nDCG@10 differences (reads results/results.json)
 schema.sql         extensions + the docs table (indexes are built later, timed)
 requirements.txt   Python packages
 .env.example       placeholder for DATABASE_URL
@@ -212,6 +234,7 @@ python bench.py sweep        # RRF k in {20, 60, 100}, candidates in {20, 40, 10
 python bench.py latency      # p50 / p95, round trip and server side
 python bench.py analysis     # prints candidate exact-term questions
 python bench.py analysis --exact ID1,ID2,ID3,ID4,ID5   # replace ID1..ID5 with real query ids
+python bootstrap.py          # 95% ranges for the nDCG@10 differences, no database needed
 ```
 
 Notes:
